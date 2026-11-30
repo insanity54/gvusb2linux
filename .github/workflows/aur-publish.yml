@@ -1,0 +1,67 @@
+name: Publish AUR package
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to publish (for example v0.1.0)'
+        required: true
+        default: v0.1.0
+
+permissions:
+  contents: read
+
+jobs:
+  aur:
+    name: Publish gvusb2-dkms to AUR
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    environment:
+      name: aur
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Install tools
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git curl jq openssh
+
+      - name: Resolve release asset URL
+        id: asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag='${{ github.event.release.tag_name || inputs.tag }}'
+          pkgver="${tag#v}"
+          name="gvusb2-${pkgver}-source.tar.gz"
+
+          if [ -n '${{ github.event.release.tag_name }}' ]; then
+            url=$(jq -r --arg name "$name" \
+              '.release.assets[]? | select(.name == $name) | .browser_download_url' \
+              "$GITHUB_EVENT_PATH")
+          else
+            url="https://github.com/${{ github.repository }}/releases/download/${tag}/${name}"
+          fi
+
+          if [ -z "$url" ]; then
+            echo "Release asset $name not found." >&2
+            exit 1
+          fi
+
+          echo "url=$url" >> "$GITHUB_OUTPUT"
+          echo "Using asset: $url"
+
+      - name: Update and push AUR package
+        shell: bash
+        env:
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          RELEASE_ASSET_URL: ${{ steps.asset.outputs.url }}
+          AUR_SSH_KEY: ${{ secrets.AUR_SSH_KEY }}
+          AUR_COMMIT_NAME: ${{ github.actor }}
+          AUR_COMMIT_EMAIL: "${{ github.actor }}@users.noreply.github.com"
+        run: bash packaging/arch/publish-aur.sh
