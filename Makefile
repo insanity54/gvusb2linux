@@ -24,10 +24,10 @@ ccflags-y += -Werror
 .PHONY: all clean modules_install
 
 all:
-	$(KMAKE) modules
+	+$(KMAKE) modules
 
 clean:
-	$(KMAKE) clean
+	+$(KMAKE) clean
 
 modules_install:
-	$(KMAKE) modules_install
+	+$(KMAKE) modules_install

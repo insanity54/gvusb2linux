@@ -15,7 +15,7 @@ optdepends=(
 )
 install=gvusb2-dkms.install
 source=("${pkgname}-${pkgver}.tar.gz::https://github.com/insanity54/gvusb2linux/releases/download/v${pkgver}/gvusb2-${pkgver}-source.tar.gz")
-sha256sums=('2bf3007ad910456adad201d53e83f321808bf08ec55b4d5296c8cf6229f13d77')
+sha256sums=('b5b10073595bd4f3f105527e73df88e7047947f3c979bb3d048399a3ccd94a4f')
 
 package() {
   local _src="${srcdir}/gvusb2-${pkgver}"
@@ -30,6 +30,7 @@ package() {
     gvusb2.h gvusb2-i2c.h gvusb2-regs.h \
     gvusb2-core.c gvusb2-i2c.c gvusb2-video.c gvusb2-audio.c \
     "$_dst/"
+  install -m755 post-install.sh post-remove.sh "$_dst/"
 
   install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
   install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"

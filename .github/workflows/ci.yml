@@ -70,7 +70,7 @@ jobs:
         if: matrix.family == 'suse'
         run: |
           zypper --non-interactive install --no-recommends \
-            gcc make kernel-default-devel kmod
+            gcc make gawk kernel-default-devel kmod
 
       - name: Locate kernel build tree
         id: kdir
@@ -79,7 +79,10 @@ jobs:
           set -euo pipefail
           kdir=""
           while IFS= read -r candidate; do
-            if [ -f "$candidate/Makefile" ]; then
+            # Debian's linux-headers-*-common tree has a Makefile but no
+            # generated config, so require a usable kernel build tree.
+            if [ -f "$candidate/include/generated/autoconf.h" ] || \
+               [ -f "$candidate/include/config/auto.conf" ]; then
               kdir="$candidate"
               break
             fi

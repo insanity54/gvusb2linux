@@ -11,6 +11,6 @@ pkgbase = gvusb2-dkms
 	optdepends = linux-lts-headers: build for the LTS kernel
 	optdepends = linux-zen-headers: build for the Zen kernel
 	source = gvusb2-dkms-0.1.0.tar.gz::https://github.com/insanity54/gvusb2linux/releases/download/v0.1.0/gvusb2-0.1.0-source.tar.gz
-	sha256sums = 2bf3007ad910456adad201d53e83f321808bf08ec55b4d5296c8cf6229f13d77
+	sha256sums = b5b10073595bd4f3f105527e73df88e7047947f3c979bb3d048399a3ccd94a4f
 
 pkgname = gvusb2-dkms
