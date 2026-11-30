@@ -1,0 +1,35 @@
+_gvusb2_dkms_register() {
+  local kdir="/lib/modules/$(uname -r)/build"
+
+  if [[ ! -e "$kdir" ]]; then
+    echo "ERROR: no kernel build tree for $(uname -r) at $kdir." >&2
+    echo "Install the headers for your running kernel first, e.g." >&2
+    echo "  sudo pacman -S linux-headers          # Arch default kernel" >&2
+    echo "  sudo pacman -S linux618-headers       # Manjaro example" >&2
+    return 1
+  fi
+
+  dkms add -m gvusb2 -v 0.1.0 >/dev/null 2>&1 || true
+  dkms build -m gvusb2 -v 0.1.0 || return 1
+  dkms install -m gvusb2 -v 0.1.0 || return 1
+}
+
+_gvusb2_dkms_unregister() {
+  dkms remove -m gvusb2 -v 0.1.0 --all >/dev/null 2>&1 || true
+}
+
+post_install() {
+  _gvusb2_dkms_register
+}
+
+post_upgrade() {
+  _gvusb2_dkms_register
+}
+
+pre_upgrade() {
+  _gvusb2_dkms_unregister
+}
+
+pre_remove() {
+  _gvusb2_dkms_unregister
+}

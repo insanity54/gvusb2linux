@@ -93,6 +93,19 @@ If `snd-usb-audio` was already loaded before installing, its options are
 stale. Close audio applications, run `sudo rmmod snd_usb_audio`, then replug
 the GV-USB2 once so `gvusb2-audio` claims the streaming interface.
 
+## Arch / Manjaro AUR package
+
+Packaging for an AUR `gvusb2-dkms` package is in `packaging/arch`. Once it is
+published, install with:
+
+```sh
+yay -S gvusb2-dkms
+sudo modprobe gvusb2
+```
+
+Install the kernel headers matching your running kernel first (`linux-headers`
+on Arch, for example `linux618-headers` on Manjaro).
+
 ## Hardware test plan
 
 Video:

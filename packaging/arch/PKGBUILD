@@ -1,0 +1,36 @@
+# Maintainer: Chris Grimmett <chris@grimtech.net>
+
+pkgname=gvusb2-dkms
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Out-of-tree V4L2 and ALSA capture driver for I-O DATA GV-USB2 (DKMS)"
+arch=('any')
+url="https://github.com/insanity54/gvusb2linux"
+license=('GPL-2.0-only')
+depends=('dkms')
+optdepends=(
+  'linux-headers: build for the default Arch kernel'
+  'linux-lts-headers: build for the LTS kernel'
+  'linux-zen-headers: build for the Zen kernel'
+)
+install=gvusb2-dkms.install
+source=("${pkgname}-${pkgver}.tar.gz::https://github.com/insanity54/gvusb2linux/releases/download/v${pkgver}/gvusb2-${pkgver}-source.tar.gz")
+sha256sums=('2bf3007ad910456adad201d53e83f321808bf08ec55b4d5296c8cf6229f13d77')
+
+package() {
+  local _src="${srcdir}/gvusb2-${pkgver}"
+  local _dst="${pkgdir}/usr/src/gvusb2-${pkgver}"
+
+  cd "$_src"
+  install -d "$_dst"
+
+  install -m644 \
+    Makefile dkms.conf gvusb2-modprobe.conf \
+    LICENSE NOTICE README.md \
+    gvusb2.h gvusb2-i2c.h gvusb2-regs.h \
+    gvusb2-core.c gvusb2-i2c.c gvusb2-video.c gvusb2-audio.c \
+    "$_dst/"
+
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+  install -Dm644 NOTICE "${pkgdir}/usr/share/licenses/${pkgname}/NOTICE"
+}
