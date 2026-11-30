@@ -31,6 +31,8 @@ The module provides:
 | Unchecked errors and hardcoded interfaces | Every control transfer, I²C transfer, `usb_set_interface()` and URB submission is checked; endpoints/altsettings are found by descriptor. |
 | NTSC top-half-only / PAL empty bottom | The TW9910's own cropping is kept in sync with the STK1150 capture window; both 240- and 288-line field modes are programmed. |
 | Choppy audio | 4 URBs x 256 isochronous packets, ALSA-managed buffers, and period notifications from the URB callback. |
+| Stale framebuffer chunks / `video buffer overrun` spam | The decoder's overscan lines (244 per NTSC field) are discarded instead of being written past the 720x480 plane; incomplete frames are returned as `VB2_BUF_STATE_ERROR` and recycled buffers are cleared before reuse. |
+| Brief blocky frames from lost USB packets | Bad isochronous packets and packet-counter desyncs mark the whole frame for drop, so userspace discards it instead of displaying a frame with missing bytes. |
 
 ## Requirements
 
@@ -49,11 +51,19 @@ The module provides:
 
 ```sh
 make
+sudo make modules_install
+sudo depmod -a
 sudo install -D -m 0644 gvusb2-modprobe.conf /etc/modprobe.d/gvusb2.conf
 sudo rmmod snd_usb_audio 2>/dev/null || true
-sudo insmod gvusb2.ko
+sudo modprobe gvusb2
 dmesg | tail -n 30
 ```
+
+Use `modprobe`, not `insmod`: the module needs `videodev`, `videobuf2-v4l2`,
+`videobuf2-vmalloc` and `snd-pcm` loaded first, and only `modprobe` resolves
+those dependencies from the module dependency database. Installing the module
+and running `depmod` above makes it visible to `modprobe` (and to the automatic
+probe on device plug).
 
 If `snd-usb-audio` was already loaded, its module options cannot be changed at
 runtime: close any apps using it, run the `rmmod` above, then unplug and replug
