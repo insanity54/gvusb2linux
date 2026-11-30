@@ -1,0 +1,14 @@
+GV-USB2 Linux driver
+====================
+
+This implementation is licensed under GPL-2.0-only; see LICENSE.
+
+Hardware register knowledge, boot sequences and register tables are derived
+from Isaac Lozano's GV-USB2-Driver:
+
+    Copyright (c) 2019 Isaac Lozano <109lozanoi@gmail.com>
+
+That project is dual-licensed "GPL-2.0-only OR BSD-3-Clause". This project
+exercises the GPL-2.0-only option and retains the original copyright notice.
+The implementation (USB/video/audio lifetime handling, error paths, ALSA and
+V4L2 integration, packaging) was rewritten for current kernels.

@@ -1,0 +1,151 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.distro }}
+    runs-on: ubuntu-latest
+    container:
+      image: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - distro: ubuntu-24.04
+            image: ubuntu:24.04
+            family: debian
+            headers: linux-headers-generic
+          - distro: debian-bookworm
+            image: debian:bookworm
+            family: debian
+            headers: linux-headers-amd64
+          - distro: fedora-41
+            image: fedora:41
+            family: fedora
+          - distro: archlinux
+            image: archlinux:latest
+            family: arch
+          - distro: opensuse-tumbleweed
+            image: opensuse/tumbleweed:latest
+            family: suse
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies (Debian/Ubuntu)
+        if: matrix.family == 'debian'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential kmod ${{ matrix.headers }}
+
+      - name: Install dependencies (Fedora)
+        if: matrix.family == 'fedora'
+        run: |
+          dnf -y install gcc make kernel-devel kmod
+
+      - name: Install dependencies (Arch Linux)
+        if: matrix.family == 'arch'
+        run: |
+          pacman -Syu --noconfirm --needed base-devel linux-headers kmod
+
+      - name: Install dependencies (openSUSE)
+        if: matrix.family == 'suse'
+        run: |
+          zypper --non-interactive install --no-recommends \
+            gcc make kernel-default-devel kmod
+
+      - name: Locate kernel build tree
+        id: kdir
+        shell: bash
+        run: |
+          set -euo pipefail
+          kdir=""
+          while IFS= read -r candidate; do
+            if [ -f "$candidate/Makefile" ]; then
+              kdir="$candidate"
+              break
+            fi
+          done < <({
+            ls -d /usr/lib/modules/*/build 2>/dev/null || true
+            ls -d /usr/src/kernels/* 2>/dev/null || true
+            ls -d /usr/src/linux-headers-* 2>/dev/null || true
+            ls -d /usr/src/linux-*-obj/*/default 2>/dev/null || true
+          } | sort -V -r)
+
+          if [ -z "$kdir" ]; then
+            echo "No kernel build tree found." >&2
+            find /usr/src /usr/lib/modules -maxdepth 4 -name Makefile -print 2>/dev/null | head -20 >&2 || true
+            exit 1
+          fi
+
+          echo "KDIR=$kdir" >> "$GITHUB_OUTPUT"
+          echo "Using KDIR=$kdir"
+
+      - name: Build module
+        shell: bash
+        run: |
+          set -euo pipefail
+          make clean KDIR="${{ steps.kdir.outputs.KDIR }}"
+          make -j"$(nproc)" KDIR="${{ steps.kdir.outputs.KDIR }}"
+
+      - name: Verify module metadata
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f gvusb2.ko
+          modinfo gvusb2.ko | grep -E '^(filename|license|depends|description):'
+          echo "Built: $(ls -lh gvusb2.ko)"
+
+      - name: DKMS smoke test
+        if: matrix.distro == 'ubuntu-24.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get install -y --no-install-recommends dkms rsync
+
+          kdir="${{ steps.kdir.outputs.KDIR }}"
+          case "$kdir" in
+            /usr/lib/modules/*/build)
+              kver="$(basename "$(dirname "$kdir")")"
+              ;;
+            /usr/src/linux-headers-*)
+              kver="$(basename "$kdir" | sed 's/^linux-headers-//')"
+              ;;
+            /usr/src/kernels/*)
+              kver="$(basename "$kdir")"
+              ;;
+            *)
+              echo "Cannot infer kernel version from $kdir" >&2
+              exit 1
+              ;;
+          esac
+
+          src=/usr/src/gvusb2-0.1.0
+          rm -rf "$src"
+          mkdir -p "$src"
+          rsync -a --exclude=.git --exclude='*.o' --exclude='*.ko' \
+            --exclude='*.cmd' --exclude='*.tar.gz' ./ "$src/"
+
+          dkms add -m gvusb2 -v 0.1.0 -k "$kver"
+          dkms build -m gvusb2 -v 0.1.0 -k "$kver"
+          dkms install -m gvusb2 -v 0.1.0 -k "$kver"
+          test -f /etc/modprobe.d/gvusb2.conf
+          dkms status
