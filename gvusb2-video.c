@@ -58,7 +58,9 @@ struct gvusb2_vb {
 	struct list_head list;
 	unsigned int pos;	/* byte offset within plane 0 */
 	unsigned int line_pos;
+	unsigned int lines;	/* completed lines in the current field */
 	unsigned int field;
+	bool drop;		/* frame is incomplete; do not submit as DONE */
 };
 
 struct gvusb2_video {
@@ -190,7 +192,9 @@ static int gvusb2_tw9910_set_std(struct gvusb2_video *dev, v4l2_std_id std)
 
 /* The reference driver rewrites the decoder's crop registers immediately
  * before enabling capture.  Doing this here (rather than only at probe time)
- * is required to get the bridge's field status packets and a complete frame. */
+ * is required to get the bridge's field status packets and a complete frame.
+ * This programming includes a few overscan lines; gvusb2_video_copy() keeps
+ * only the visible lines so they cannot overrun the V4L2 plane. */
 static int gvusb2_tw9910_program_capture(struct gvusb2_video *dev)
 {
 	u8 crop, vdelay, vact, hdelay, hactive;
@@ -314,6 +318,22 @@ static struct gvusb2_vb *gvusb2_video_next_buf(struct gvusb2_video *dev)
 }
 
 /* Called with bufs_lock held. */
+static struct gvusb2_vb *gvusb2_video_take_buf(struct gvusb2_video *dev)
+{
+	struct gvusb2_vb *vb = gvusb2_video_next_buf(dev);
+
+	if (vb) {
+		vb->pos = 0;
+		vb->line_pos = 0;
+		vb->lines = 0;
+		vb->field = 0;
+		vb->drop = false;
+	}
+
+	return vb;
+}
+
+/* Called with bufs_lock held. */
 static void gvusb2_video_finish_buf(struct gvusb2_video *dev,
 				    enum vb2_buffer_state state)
 {
@@ -331,10 +351,22 @@ static void gvusb2_video_finish_buf(struct gvusb2_video *dev,
 	dev->cur_buf = NULL;
 }
 
-static void gvusb2_video_drop_frame(struct gvusb2_video *dev)
+/* Mark the current frame as unusable.  Its data is ignored until the next
+ * frame boundary, where the buffer is returned with VB2_BUF_STATE_ERROR. */
+static void gvusb2_video_mark_drop(struct gvusb2_video *dev)
 {
-	gvusb2_video_finish_buf(dev, VB2_BUF_STATE_ERROR);
-	dev->cur_buf = gvusb2_video_next_buf(dev);
+	if (dev->cur_buf)
+		dev->cur_buf->drop = true;
+}
+
+/* Called from the URB completion handler, which does not hold bufs_lock. */
+static void gvusb2_video_note_bad_packet(struct gvusb2_video *dev)
+{
+	unsigned long flags;
+
+	spin_lock_irqsave(&dev->bufs_lock, flags);
+	gvusb2_video_mark_drop(dev);
+	spin_unlock_irqrestore(&dev->bufs_lock, flags);
 }
 
 /* Called with bufs_lock held. */
@@ -343,10 +375,11 @@ static void gvusb2_video_copy(struct gvusb2_video *dev,
 {
 	struct gvusb2_vb *vb = dev->cur_buf;
 	unsigned int bytes_per_line = GVUSB2_VIDEO_WIDTH * 2;
+	unsigned int field_lines = gvusb2_video_field_lines(dev);
 	unsigned int plane_len;
 	u8 *dst;
 
-	if (!vb || !len)
+	if (!vb || !len || vb->drop)
 		return;
 
 	plane_len = vb->vb.vb2_buf.planes[0].length;
@@ -358,8 +391,15 @@ static void gvusb2_video_copy(struct gvusb2_video *dev,
 		unsigned int left;
 		unsigned int n;
 
+		/* The TW9910 is programmed with a few lines of overscan (244
+		 * for NTSC, 288 for PAL).  Only field_lines belong in the
+		 * visible frame; discarding the rest keeps us inside the
+		 * 720x480/576 plane instead of overrunning it. */
+		if (vb->lines >= field_lines)
+			return;
+
 		if (vb->line_pos >= bytes_per_line) {
-			gvusb2_video_drop_frame(dev);
+			gvusb2_video_mark_drop(dev);
 			return;
 		}
 		left = bytes_per_line - vb->line_pos;
@@ -368,7 +408,7 @@ static void gvusb2_video_copy(struct gvusb2_video *dev,
 		if (vb->pos + n > plane_len) {
 			dev_warn_ratelimited(&dev->intf->dev,
 				"video buffer overrun; dropping frame\n");
-			gvusb2_video_drop_frame(dev);
+			gvusb2_video_mark_drop(dev);
 			return;
 		}
 
@@ -382,14 +422,29 @@ static void gvusb2_video_copy(struct gvusb2_video *dev,
 			/* Interlace: the next field starts on the next line. */
 			vb->pos += bytes_per_line;
 			vb->line_pos = 0;
+			vb->lines++;
 		}
 	}
+}
+
+/* Return the completed buffer at a frame boundary.  A frame that missed a
+ * field or hit an overrun is reported as ERROR so userspace can discard it. */
+static void gvusb2_video_complete_frame(struct gvusb2_video *dev)
+{
+	struct gvusb2_vb *vb = dev->cur_buf;
+	bool complete = vb && !vb->drop && vb->field == 1 &&
+			vb->lines == gvusb2_video_field_lines(dev);
+
+	gvusb2_video_finish_buf(dev,
+				complete ? VB2_BUF_STATE_DONE : VB2_BUF_STATE_ERROR);
+	dev->cur_buf = gvusb2_video_take_buf(dev);
 }
 
 /* Called with bufs_lock held. */
 static void gvusb2_video_status(struct gvusb2_video *dev, u8 status)
 {
 	unsigned int bytes_per_line = GVUSB2_VIDEO_WIDTH * 2;
+	struct gvusb2_vb *vb = dev->cur_buf;
 
 	dev->status_pkts++;
 
@@ -398,26 +453,26 @@ static void gvusb2_video_status(struct gvusb2_video *dev, u8 status)
 	 * lines and completes the frame.  Mirroring the original sequencing
 	 * here is what makes a full 480/576-line frame instead of a stretched
 	 * half frame. */
-	if (!dev->cur_buf) {
-		dev->cur_buf = gvusb2_video_next_buf(dev);
+	if (!vb) {
+		dev->cur_buf = gvusb2_video_take_buf(dev);
 		return;
 	}
 
 	if (status & 0x40) {
-		gvusb2_video_finish_buf(dev, VB2_BUF_STATE_DONE);
-		dev->cur_buf = gvusb2_video_next_buf(dev);
+		gvusb2_video_complete_frame(dev);
 		return;
 	}
 
-	dev->cur_buf->pos = bytes_per_line;
-	dev->cur_buf->line_pos = 0;
-
-	if (dev->cur_buf->field) {
-		gvusb2_video_finish_buf(dev, VB2_BUF_STATE_DONE);
-		dev->cur_buf = gvusb2_video_next_buf(dev);
-	} else {
-		dev->cur_buf->field = 1;
+	if (vb->field) {
+		gvusb2_video_complete_frame(dev);
+		return;
 	}
+
+	/* Start of the second field: odd lines, starting at line 1. */
+	vb->pos = bytes_per_line;
+	vb->line_pos = 0;
+	vb->lines = 0;
+	vb->field = 1;
 }
 
 static void gvusb2_video_process_packet(struct gvusb2_video *dev,
@@ -444,10 +499,12 @@ static void gvusb2_video_process_packet(struct gvusb2_video *dev,
 			dev->last_status_log = jiffies;
 		}
 	} else {
-		if (dev->counter != buf[1])
+		if (dev->counter != buf[1]) {
 			gvusb2_dbg(&dev->intf->dev,
 				   "counter desync: expected %u got %u\n",
 				   dev->counter, buf[1]);
+			gvusb2_video_mark_drop(dev);
+		}
 		dev->counter = (buf[1] + 1) % 64;
 		gvusb2_video_copy(dev, buf + 4, len - 4);
 	}
@@ -472,9 +529,7 @@ static void gvusb2_video_urb_complete(struct urb *urb)
 	if (READ_ONCE(dev->streaming)) {
 		for (i = 0; i < urb->number_of_packets; i++) {
 			if (urb->iso_frame_desc[i].status < 0) {
-				gvusb2_dbg(&dev->intf->dev,
-					   "dropping bad video packet (%d)\n",
-					   urb->iso_frame_desc[i].status);
+				gvusb2_video_note_bad_packet(dev);
 				continue;
 			}
 			gvusb2_video_process_packet(dev,
@@ -684,7 +739,18 @@ static void gvusb2_vb2_buf_queue(struct vb2_buffer *vb)
 
 	buf->pos = 0;
 	buf->line_pos = 0;
+	buf->lines = 0;
 	buf->field = 0;
+	buf->drop = false;
+
+	/* A buffer may be recycled after a dropped frame.  Clear it so a
+	 * partially written frame can never expose pixels from an older one. */
+	{
+		u8 *vaddr = vb2_plane_vaddr(&buf->vb.vb2_buf, 0);
+
+		if (vaddr)
+			memset(vaddr, 0, buf->vb.vb2_buf.planes[0].length);
+	}
 
 	spin_lock_irqsave(&dev->bufs_lock, flags);
 	list_add_tail(&buf->list, &dev->bufs);
